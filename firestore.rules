@@ -1,0 +1,591 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHandle(handle) {
+      return handle is string && handle.size() >= 2 && handle.size() <= 48 && handle.matches('^[a-z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'frozenechoes4@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 128));
+    }
+
+    // =========================================================================
+    // Relationship & Master Gate Helpers
+    // =========================================================================
+
+    function docPath(docId) {
+      return /databases/$(database)/documents/documents/$(docId);
+    }
+
+    function aclPath(docId, uid) {
+      return /databases/$(database)/documents/documents/$(docId)/acl/$(uid);
+    }
+
+    function canReadDocData(d) {
+      return d.visibility == 'public' || (
+        isSignedIn() && (
+          d.visibility == 'members' ||
+          d.ownerId == request.auth.uid ||
+          request.auth.uid in d.sharedMemberUids ||
+          isAdmin()
+        )
+      );
+    }
+
+    function canReadParentDoc(docId) {
+      return exists(docPath(docId)) && canReadDocData(get(docPath(docId)).data);
+    }
+
+    function isParentOwnerOrAdmin(docId) {
+      return isVerified() && exists(docPath(docId)) && (
+        get(docPath(docId)).data.ownerId == request.auth.uid || isAdmin()
+      );
+    }
+
+    function isAtomicParentOwner(docId) {
+      return isVerified() && existsAfter(docPath(docId)) &&
+        getAfter(docPath(docId)).data.ownerId == request.auth.uid;
+    }
+
+    function getMemberRoleOnDoc(docId) {
+      return exists(aclPath(docId, request.auth.uid))
+        ? get(aclPath(docId, request.auth.uid)).data.role
+        : (get(docPath(docId)).data.visibility == 'members'
+            ? get(docPath(docId)).data.defaultMemberRole
+            : 'none');
+    }
+
+    function canManageParentDoc(docId) {
+      return isVerified() && exists(docPath(docId)) && (
+        get(docPath(docId)).data.ownerId == request.auth.uid ||
+        isAdmin() ||
+        (exists(aclPath(docId, request.auth.uid)) && get(aclPath(docId, request.auth.uid)).data.role == 'manager')
+      );
+    }
+
+    function canEditParentDoc(docId) {
+      return isVerified() && exists(docPath(docId)) && (
+        get(docPath(docId)).data.ownerId == request.auth.uid ||
+        isAdmin() ||
+        getMemberRoleOnDoc(docId) in ['editor', 'manager']
+      );
+    }
+
+    function canCommentOnParentDoc(docId) {
+      return isVerified() && exists(docPath(docId)) && (
+        get(docPath(docId)).data.ownerId == request.auth.uid ||
+        isAdmin() ||
+        getMemberRoleOnDoc(docId) in ['commenter', 'editor', 'manager']
+      );
+    }
+
+    // =========================================================================
+    // Standalone Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+
+    function isValidUserPrivateProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'handle', 'preferredLang', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'handle', 'photoURL', 'preferredLang', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        isValidHandle(data.handle) &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512)) &&
+        data.preferredLang in ['en', 'bn'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMemberDirectoryEntry(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'handle', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'handle', 'photoURL', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        isValidHandle(data.handle) &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFolder(data) {
+      return data.keys().hasAll(['name', 'color', 'ownerId', 'visibility', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'nameBn', 'description', 'color', 'ownerId', 'visibility', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        (!('nameBn' in data) || (data.nameBn is string && data.nameBn.size() <= 80)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 240)) &&
+        data.color in ['cobalt', 'emerald', 'amber', 'slate', 'rose'] &&
+        isValidId(data.ownerId) &&
+        data.visibility in ['private', 'members'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPdfDocument(data) {
+      return data.keys().hasAll([
+          'title', 'fileName', 'fileSize', 'pageCount', 'chunkCount', 'mimeType',
+          'folderId', 'ownerId', 'ownerName', 'visibility', 'defaultMemberRole',
+          'allowDownload', 'allowPrint', 'allowShare', 'tags', 'sharedMemberUids',
+          'annotationCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'description', 'fileName', 'fileSize', 'pageCount', 'chunkCount', 'mimeType',
+          'folderId', 'ownerId', 'ownerName', 'visibility', 'defaultMemberRole',
+          'allowDownload', 'allowPrint', 'allowShare', 'tags', 'sharedMemberUids',
+          'annotationCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+        data.fileSize is number && data.fileSize >= 1 && data.fileSize <= 10485760 &&
+        data.pageCount is number && data.pageCount >= 1 && data.pageCount <= 500 &&
+        data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 25 &&
+        data.mimeType == 'application/pdf' &&
+        isValidId(data.folderId) &&
+        isValidId(data.ownerId) &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 100 &&
+        data.visibility in ['private', 'members', 'public'] &&
+        data.defaultMemberRole in ['viewer', 'commenter', 'editor'] &&
+        data.allowDownload is bool &&
+        data.allowPrint is bool &&
+        data.allowShare is bool &&
+        isBoundedStringList(data.tags, 8) &&
+        isBoundedStringList(data.sharedMemberUids, 25) &&
+        data.annotationCount is number && data.annotationCount >= 0 && data.annotationCount <= 10000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPdfChunk(data) {
+      return data.keys().hasAll(['index', 'data', 'docOwnerId', 'docVisibility', 'docSharedUids', 'createdAt']) &&
+        data.keys().hasOnly(['index', 'data', 'docOwnerId', 'docVisibility', 'docSharedUids', 'createdAt']) &&
+        data.index is number && data.index >= 0 && data.index < 25 &&
+        data.data is string && data.data.size() >= 1 && data.data.size() <= 650000 &&
+        isValidId(data.docOwnerId) &&
+        data.docVisibility in ['private', 'members', 'public'] &&
+        isBoundedStringList(data.docSharedUids, 25) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDocumentAcl(data, memberUid) {
+      return data.keys().hasAll([
+          'memberUid', 'memberName', 'memberHandle', 'role', 'canDownload',
+          'grantedBy', 'docOwnerId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'memberUid', 'memberName', 'memberHandle', 'role', 'canDownload',
+          'grantedBy', 'docOwnerId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.memberUid is string && data.memberUid == memberUid && isValidId(data.memberUid) &&
+        data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100 &&
+        isValidHandle(data.memberHandle) &&
+        data.role in ['viewer', 'commenter', 'editor', 'manager'] &&
+        data.canDownload is bool &&
+        isValidId(data.grantedBy) &&
+        isValidId(data.docOwnerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAnnotation(data) {
+      return data.keys().hasAll([
+          'page', 'x', 'y', 'content', 'color', 'status', 'authorId', 'authorName',
+          'docOwnerId', 'docVisibility', 'docSharedUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'page', 'x', 'y', 'content', 'color', 'status', 'authorId', 'authorName',
+          'docOwnerId', 'docVisibility', 'docSharedUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.page is number && data.page >= 1 && data.page <= 500 &&
+        data.x is number && data.x >= 0 && data.x <= 100 &&
+        data.y is number && data.y >= 0 && data.y <= 100 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 1500 &&
+        data.color in ['cobalt', 'amber', 'emerald', 'rose'] &&
+        data.status in ['open', 'resolved'] &&
+        isValidId(data.authorId) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100 &&
+        isValidId(data.docOwnerId) &&
+        data.docVisibility in ['private', 'members', 'public'] &&
+        isBoundedStringList(data.docSharedUids, 25) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAnnotationReply(data) {
+      return data.keys().hasAll([
+          'content', 'authorId', 'authorName', 'docOwnerId', 'docVisibility', 'docSharedUids', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'content', 'authorId', 'authorName', 'docOwnerId', 'docVisibility', 'docSharedUids', 'createdAt'
+        ]) &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 1200 &&
+        isValidId(data.authorId) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100 &&
+        isValidId(data.docOwnerId) &&
+        data.docVisibility in ['private', 'members', 'public'] &&
+        isBoundedStringList(data.docSharedUids, 25) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPresence(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'displayName', 'page', 'color', 'docOwnerId', 'docVisibility', 'docSharedUids', 'lastActiveAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'displayName', 'page', 'color', 'docOwnerId', 'docVisibility', 'docSharedUids', 'lastActiveAt'
+        ]) &&
+        data.userId is string && data.userId == userId && isValidId(data.userId) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.page is number && data.page >= 1 && data.page <= 500 &&
+        data.color in ['cobalt', 'emerald', 'amber', 'rose'] &&
+        isValidId(data.docOwnerId) &&
+        data.docVisibility in ['private', 'members', 'public'] &&
+        isBoundedStringList(data.docSharedUids, 25) &&
+        data.lastActiveAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isVerified() && (request.auth.uid == adminId || isAdmin());
+      allow list, write: if false;
+    }
+
+    // PII Isolated: Only owner or admin can read/write private user record
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create: if isVerified() && isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserPrivateProfile(incoming(), userId) &&
+        incoming().email == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) &&
+        isValidUserPrivateProfile(incoming(), userId) && (
+          isAdmin() || (
+            request.auth.uid == userId &&
+            incoming().uid == existing().uid &&
+            incoming().email == existing().email &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'photoURL', 'preferredLang', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Public Non-PII Registered Member Directory (no email/phone/address)
+    match /memberDirectory/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.uid is string;
+      allow create: if isVerified() && isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidMemberDirectoryEntry(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) &&
+        isValidMemberDirectoryEntry(incoming(), userId) && (
+          isAdmin() || (
+            request.auth.uid == userId &&
+            incoming().uid == existing().uid &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'photoURL', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Folders
+    match /folders/{folderId} {
+      allow get: if isValidId(folderId) && isSignedIn() && (
+        existing().visibility == 'members' || existing().ownerId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.visibility == 'members' || resource.data.ownerId == request.auth.uid || isBootstrappedAdmin()
+      );
+      allow create: if isVerified() && isValidId(folderId) &&
+        isValidFolder(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(folderId) &&
+        isValidFolder(incoming()) && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameBn', 'description', 'color', 'visibility', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(folderId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+    }
+
+    // PDF Documents (Master Resource)
+    match /documents/{docId} {
+      allow get: if isValidId(docId) && canReadDocData(existing());
+      allow list: if resource.data.visibility == 'public' || (
+        isSignedIn() && (
+          resource.data.visibility == 'members' ||
+          resource.data.ownerId == request.auth.uid ||
+          request.auth.uid in resource.data.sharedMemberUids ||
+          isBootstrappedAdmin()
+        )
+      );
+      allow create: if isVerified() && isValidId(docId) &&
+        isValidPdfDocument(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().annotationCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          incoming().folderId == 'general' ||
+          exists(/databases/$(database)/documents/folders/$(incoming().folderId))
+        );
+      allow update: if isVerified() && isValidId(docId) &&
+        isValidPdfDocument(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().fileName == existing().fileName &&
+        incoming().fileSize == existing().fileSize &&
+        incoming().pageCount == existing().pageCount &&
+        incoming().chunkCount == existing().chunkCount &&
+        incoming().mimeType == existing().mimeType &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          // Action: Owner or Manager updates metadata & granular access controls
+          (
+            (existing().ownerId == request.auth.uid || canManageParentDoc(docId)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'folderId', 'visibility', 'defaultMemberRole',
+              'allowDownload', 'allowPrint', 'allowShare', 'tags', 'sharedMemberUids', 'updatedAt'
+            ])
+          ) ||
+          // Action: Editor updates document organization/metadata only
+          (
+            canEditParentDoc(docId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'folderId', 'tags', 'updatedAt'])
+          ) ||
+          // Action: Commenter/Editor/Owner increments or decrements annotationCount
+          (
+            canCommentOnParentDoc(docId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['annotationCount', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(docId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+
+      // Binary PDF Chunks
+      match /chunks/{chunkId} {
+        allow get: if isValidId(docId) && isValidId(chunkId) && canReadParentDoc(docId);
+        allow list: if isValidId(docId) && (
+          resource.data.docVisibility == 'public' || (
+            isSignedIn() && (
+              resource.data.docVisibility == 'members' ||
+              resource.data.docOwnerId == request.auth.uid ||
+              request.auth.uid in resource.data.docSharedUids ||
+              isBootstrappedAdmin()
+            )
+          )
+        );
+        allow create: if isVerified() && isValidId(docId) && isValidId(chunkId) &&
+          isValidPdfChunk(incoming()) &&
+          incoming().docOwnerId == request.auth.uid &&
+          incoming().createdAt == request.time && (
+            isParentOwnerOrAdmin(docId) || isAtomicParentOwner(docId)
+          );
+        allow update: if isVerified() && isValidId(docId) && isValidId(chunkId) &&
+          isValidPdfChunk(incoming()) &&
+          incoming().index == existing().index &&
+          incoming().data == existing().data &&
+          incoming().docOwnerId == existing().docOwnerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['docVisibility', 'docSharedUids']) &&
+          canManageParentDoc(docId);
+        allow delete: if isVerified() && isValidId(docId) && isValidId(chunkId) && isParentOwnerOrAdmin(docId);
+      }
+
+      // Per-member Granular Access Control List
+      match /acl/{memberUid} {
+        allow get: if isValidId(docId) && isValidId(memberUid) && isSignedIn() && (
+          request.auth.uid == memberUid || canReadParentDoc(docId)
+        );
+        allow list: if isValidId(docId) && isSignedIn() && (
+          resource.data.docOwnerId == request.auth.uid ||
+          resource.data.memberUid == request.auth.uid ||
+          isBootstrappedAdmin()
+        );
+        allow create: if isVerified() && isValidId(docId) && isValidId(memberUid) &&
+          isValidDocumentAcl(incoming(), memberUid) &&
+          incoming().grantedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          canManageParentDoc(docId) &&
+          incoming().docOwnerId == get(docPath(docId)).data.ownerId;
+        allow update: if isVerified() && isValidId(docId) && isValidId(memberUid) &&
+          isValidDocumentAcl(incoming(), memberUid) &&
+          incoming().memberUid == existing().memberUid &&
+          incoming().docOwnerId == existing().docOwnerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().grantedBy == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'canDownload', 'grantedBy', 'updatedAt']) &&
+          canManageParentDoc(docId);
+        allow delete: if isVerified() && isValidId(docId) && isValidId(memberUid) && (
+          canManageParentDoc(docId) || request.auth.uid == memberUid
+        );
+      }
+
+      // Real-Time Page Annotations
+      match /annotations/{annotationId} {
+        allow get: if isValidId(docId) && isValidId(annotationId) && canReadParentDoc(docId);
+        allow list: if isValidId(docId) && (
+          resource.data.docVisibility == 'public' || (
+            isSignedIn() && (
+              resource.data.docVisibility == 'members' ||
+              resource.data.docOwnerId == request.auth.uid ||
+              request.auth.uid in resource.data.docSharedUids ||
+              isBootstrappedAdmin()
+            )
+          )
+        );
+        allow create: if isVerified() && isValidId(docId) && isValidId(annotationId) &&
+          isValidAnnotation(incoming()) &&
+          incoming().authorId == request.auth.uid &&
+          incoming().status == 'open' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          canCommentOnParentDoc(docId);
+        allow update: if isVerified() && isValidId(docId) && isValidId(annotationId) &&
+          isValidAnnotation(incoming()) &&
+          incoming().authorId == existing().authorId &&
+          incoming().docOwnerId == existing().docOwnerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            // Action: Author edits content or color
+            (
+              existing().authorId == request.auth.uid &&
+              canCommentOnParentDoc(docId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['content', 'color', 'status', 'updatedAt'])
+            ) ||
+            // Action: Collaborator/Owner resolves or reopens thread
+            (
+              canCommentOnParentDoc(docId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            ) ||
+            // Action: Owner/Manager syncs parent visibility metadata
+            (
+              canManageParentDoc(docId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['docVisibility', 'docSharedUids', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerified() && isValidId(docId) && isValidId(annotationId) && (
+          existing().authorId == request.auth.uid || canManageParentDoc(docId)
+        );
+
+        // Annotation Replies
+        match /replies/{replyId} {
+          allow get: if isValidId(docId) && isValidId(annotationId) && isValidId(replyId) && canReadParentDoc(docId);
+          allow list: if isValidId(docId) && isValidId(annotationId) && (
+            resource.data.docVisibility == 'public' || (
+              isSignedIn() && (
+                resource.data.docVisibility == 'members' ||
+                resource.data.docOwnerId == request.auth.uid ||
+                request.auth.uid in resource.data.docSharedUids ||
+                isBootstrappedAdmin()
+              )
+            )
+          );
+          allow create: if isVerified() && isValidId(docId) && isValidId(annotationId) && isValidId(replyId) &&
+            isValidAnnotationReply(incoming()) &&
+            incoming().authorId == request.auth.uid &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/documents/$(docId)/annotations/$(annotationId)) &&
+            canCommentOnParentDoc(docId);
+          allow update: if false;
+          allow delete: if isVerified() && isValidId(docId) && isValidId(annotationId) && isValidId(replyId) && (
+            existing().authorId == request.auth.uid || canManageParentDoc(docId)
+          );
+        }
+      }
+
+      // Live Presence
+      match /presence/{userId} {
+        allow get: if isValidId(docId) && isValidId(userId) && canReadParentDoc(docId);
+        allow list: if isValidId(docId) && (
+          resource.data.docVisibility == 'public' || (
+            isSignedIn() && (
+              resource.data.docVisibility == 'members' ||
+              resource.data.docOwnerId == request.auth.uid ||
+              request.auth.uid in resource.data.docSharedUids ||
+              isBootstrappedAdmin()
+            )
+          )
+        );
+        allow create: if isVerified() && isValidId(docId) && isValidId(userId) &&
+          request.auth.uid == userId &&
+          isValidPresence(incoming(), userId) &&
+          incoming().lastActiveAt == request.time &&
+          canReadParentDoc(docId);
+        allow update: if isVerified() && isValidId(docId) && isValidId(userId) &&
+          request.auth.uid == userId &&
+          isValidPresence(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().docOwnerId == existing().docOwnerId &&
+          incoming().lastActiveAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['page', 'displayName', 'color', 'lastActiveAt']) &&
+          canReadParentDoc(docId);
+        allow delete: if isVerified() && isValidId(docId) && isValidId(userId) && (
+          request.auth.uid == userId || canManageParentDoc(docId)
+        );
+      }
+    }
+  }
+}

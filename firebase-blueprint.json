@@ -1,0 +1,243 @@
+{
+  "entities": {
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Private user account metadata including email (PII isolated to owner/admin).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "handle": { "type": "string", "minLength": 2, "maxLength": 48, "pattern": "^[a-z0-9_\\-]+$" },
+        "photoURL": { "type": "string", "maxLength": 512 },
+        "preferredLang": { "type": "string", "enum": ["en", "bn"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "handle", "preferredLang", "createdAt", "updatedAt"]
+    },
+    "MemberDirectoryEntry": {
+      "title": "MemberDirectoryEntry",
+      "description": "Non-PII registered member directory card used to grant document access controls.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "handle": { "type": "string", "minLength": 2, "maxLength": 48, "pattern": "^[a-z0-9_\\-]+$" },
+        "photoURL": { "type": "string", "maxLength": 512 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "handle", "createdAt", "updatedAt"]
+    },
+    "Folder": {
+      "title": "Folder",
+      "description": "Folder for organizing PDF documents with visibility controls.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "nameBn": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "color": { "type": "string", "enum": ["cobalt", "emerald", "amber", "slate", "rose"] },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visibility": { "type": "string", "enum": ["private", "members"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "color", "ownerId", "visibility", "createdAt", "updatedAt"]
+    },
+    "PdfDocument": {
+      "title": "PdfDocument",
+      "description": "PDF document metadata and granular access control policy.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 500 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "fileSize": { "type": "number" },
+        "pageCount": { "type": "number" },
+        "chunkCount": { "type": "number" },
+        "mimeType": { "type": "string", "enum": ["application/pdf"] },
+        "folderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "visibility": { "type": "string", "enum": ["private", "members", "public"] },
+        "defaultMemberRole": { "type": "string", "enum": ["viewer", "commenter", "editor"] },
+        "allowDownload": { "type": "boolean" },
+        "allowPrint": { "type": "boolean" },
+        "allowShare": { "type": "boolean" },
+        "tags": { "type": "array" },
+        "sharedMemberUids": { "type": "array" },
+        "annotationCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "fileName",
+        "fileSize",
+        "pageCount",
+        "chunkCount",
+        "mimeType",
+        "folderId",
+        "ownerId",
+        "ownerName",
+        "visibility",
+        "defaultMemberRole",
+        "allowDownload",
+        "allowPrint",
+        "allowShare",
+        "tags",
+        "sharedMemberUids",
+        "annotationCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PdfChunk": {
+      "title": "PdfChunk",
+      "description": "Base64-encoded binary slice of an uploaded PDF stored inside Firestore.",
+      "type": "object",
+      "properties": {
+        "index": { "type": "number" },
+        "data": { "type": "string", "minLength": 1, "maxLength": 650000 },
+        "docOwnerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "docVisibility": { "type": "string", "enum": ["private", "members", "public"] },
+        "docSharedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["index", "data", "docOwnerId", "docVisibility", "docSharedUids", "createdAt"]
+    },
+    "DocumentAcl": {
+      "title": "DocumentAcl",
+      "description": "Granular per-member role and download permission on a PDF document.",
+      "type": "object",
+      "properties": {
+        "memberUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "memberHandle": { "type": "string", "minLength": 2, "maxLength": 48, "pattern": "^[a-z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["viewer", "commenter", "editor", "manager"] },
+        "canDownload": { "type": "boolean" },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "docOwnerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "memberUid",
+        "memberName",
+        "memberHandle",
+        "role",
+        "canDownload",
+        "grantedBy",
+        "docOwnerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Annotation": {
+      "title": "Annotation",
+      "description": "Real-time pinned comment thread attached to coordinates on a PDF page.",
+      "type": "object",
+      "properties": {
+        "page": { "type": "number" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "color": { "type": "string", "enum": ["cobalt", "amber", "emerald", "rose"] },
+        "status": { "type": "string", "enum": ["open", "resolved"] },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "docOwnerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "docVisibility": { "type": "string", "enum": ["private", "members", "public"] },
+        "docSharedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "page",
+        "x",
+        "y",
+        "content",
+        "color",
+        "status",
+        "authorId",
+        "authorName",
+        "docOwnerId",
+        "docVisibility",
+        "docSharedUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AnnotationReply": {
+      "title": "AnnotationReply",
+      "description": "Real-time reply within a PDF annotation thread.",
+      "type": "object",
+      "properties": {
+        "content": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "docOwnerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "docVisibility": { "type": "string", "enum": ["private", "members", "public"] },
+        "docSharedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["content", "authorId", "authorName", "docOwnerId", "docVisibility", "docSharedUids", "createdAt"]
+    },
+    "Presence": {
+      "title": "Presence",
+      "description": "Live collaborator viewing status on a PDF document.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "page": { "type": "number" },
+        "color": { "type": "string", "enum": ["cobalt", "emerald", "amber", "rose"] },
+        "docOwnerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "docVisibility": { "type": "string", "enum": ["private", "members", "public"] },
+        "docSharedUids": { "type": "array" },
+        "lastActiveAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "page", "color", "docOwnerId", "docVisibility", "docSharedUids", "lastActiveAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Private profile and email (PII isolated to owner or admin)."
+    },
+    "/memberDirectory/{userId}": {
+      "schema": { "$ref": "#/entities/MemberDirectoryEntry" },
+      "description": "Public registered-member directory without PII."
+    },
+    "/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/Folder" },
+      "description": "Document organization folders."
+    },
+    "/documents/{docId}": {
+      "schema": { "$ref": "#/entities/PdfDocument" },
+      "description": "PDF document metadata and granular access policies."
+    },
+    "/documents/{docId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/PdfChunk" },
+      "description": "Chunked base64 binary payload of the PDF."
+    },
+    "/documents/{docId}/acl/{memberUid}": {
+      "schema": { "$ref": "#/entities/DocumentAcl" },
+      "description": "Per-member granular access control entries."
+    },
+    "/documents/{docId}/annotations/{annotationId}": {
+      "schema": { "$ref": "#/entities/Annotation" },
+      "description": "Real-time page-pinned annotations and comments."
+    },
+    "/documents/{docId}/annotations/{annotationId}/replies/{replyId}": {
+      "schema": { "$ref": "#/entities/AnnotationReply" },
+      "description": "Real-time replies to an annotation thread."
+    },
+    "/documents/{docId}/presence/{userId}": {
+      "schema": { "$ref": "#/entities/Presence" },
+      "description": "Active real-time collaborator presence on a PDF."
+    }
+  }
+}

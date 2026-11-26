@@ -1,0 +1,6 @@
+{
+  "name": "Patro — Bilingual PDF Sharing & Collaboration",
+  "description": "Securely upload, organize, and collaborate on PDF documents in real time with granular member access controls in English and Bangla.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
